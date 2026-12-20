@@ -1,7 +1,8 @@
 import Foundation
 
 /// Default constructor of final messages for logger engines
-public struct DefaultLoggerMessageConstructor: LoggerMessageConstructor, @unchecked Sendable {
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)
+public struct DefaultLoggerMessageConstructor: LoggerMessageConstructor {
     private let options: LoggerEngineOption
     private let logTypeStringConverter: LogTypeStringConvertible
 
@@ -14,8 +15,9 @@ public struct DefaultLoggerMessageConstructor: LoggerMessageConstructor, @unchec
         self.logTypeStringConverter = logTypeStringConverter
     }
 
-    public func makeMessage(from items: Any..., category: any LoggerCategory, logType: LogType,
-                            separator: String, terminator: String, file: String, line: Int) -> String? {
+    public func makeMessage(from items: [Any], category: any LoggerCategory, logType: LogType, separator: String,
+                            terminator: String, file: String, line: Int) -> String?
+    {
         guard !items.isEmpty else { return nil }
         var resultMessage = items.map { String(describing: $0) }.joined(separator: separator)
 
@@ -43,6 +45,7 @@ public struct DefaultLoggerMessageConstructor: LoggerMessageConstructor, @unchec
     }
 }
 
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)
 extension LoggerMessageConstructor where Self == DefaultLoggerMessageConstructor {
     /// Default message constructor that uses all default logger options
     public static var `default`: LoggerMessageConstructor {

@@ -1,6 +1,7 @@
 import Foundation
 
 /// Describes what a logger have to do
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)
 public protocol LoggerEngine: Sendable {
     /// Writes the textual representations of the given items into the source engine.
     /// - Parameters:
@@ -11,7 +12,7 @@ public protocol LoggerEngine: Sendable {
     ///   - terminator: The string to print after all items have been printed.
     ///   - file: File, where the method is called.
     ///   - line: Line in the file.
-    @available(*, noasync, message: "Use async version of `AsyncLoggerEngine` instead.")
+    @available(*, noasync, message: "Use async version of `LoggerEngine` instead.")
     func write(_ items: [Any], category: LoggerCategory?, logType: LogType, separator: String, terminator: String, file: String, line: Int)
     
     /// Writes the textual representations of the given items into the source engine.
@@ -29,6 +30,7 @@ public protocol LoggerEngine: Sendable {
 
 // MARK: - SYNC OVERLOADS
 
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)
 extension LoggerEngine {
     /// Writes the textual representations of the given items into the source engine.
     /// - Parameters:
@@ -39,7 +41,7 @@ extension LoggerEngine {
     ///   - terminator: The string to print after all items have been printed. The default is a newline (`"\n"`).
     ///   - file: File, where the method is called. The default value is `#fileID`.
     ///   - line: Line in the file. The default value is a number of line of the call (`#line`).
-    @available(*, noasync, message: "Use async version of `AsyncLoggerEngine` instead.")
+    @available(*, noasync, message: "Use async version of `LoggerEngine` instead.")
     public func write(_ items: Any..., category: LoggerCategory? = nil, logType: LogType = .default,
                       separator: String = " ", terminator: String = "\n",
                       file: String = #fileID, line: Int = #line)
@@ -56,7 +58,7 @@ extension LoggerEngine {
     ///   - terminator: The string to print after all items have been printed. The default is a newline (`"\n"`).
     ///   - file: File, where the method is called. The default value is `#fileID`.
     ///   - line: Line in the file. The default value is a number of line of the call (`#line`).
-    @available(*, noasync, message: "Use async version of `AsyncLoggerEngine` instead.")
+    @available(*, noasync, message: "Use async version of `LoggerEngine` instead.")
     public func write(_ items: [Any], category: LoggerCategory? = nil, logType: LogType = .default,
                       separator: String = " ", terminator: String = "\n",
                       file: String = #fileID, line: Int = #line)
@@ -67,6 +69,7 @@ extension LoggerEngine {
 
 // MARK: - ASYNC OVERLOADS
 
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)
 extension LoggerEngine {
     /// Asynchronously writes the textual representations of the given items into the source engine.
     /// - Parameters:

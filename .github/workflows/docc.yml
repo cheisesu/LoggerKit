@@ -1,70 +1,178 @@
 name: Build documentation
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing stable release tag to build and deploy
+        required: true
+        type: string
+    secrets:
+      VPS_HOST:
+        required: true
+      VPS_USER:
+        required: true
+      VPS_PATH:
+        required: true
+      VPS_SSH_KEY:
+        required: true
 permissions:
-  contents: write
-  pages: write
-  id-token: write
-concurrency:
-  group: "pages"
-  cancel-in-progress: true
+  contents: read
 jobs:
-  docs:
-    name: Building package documentation
+  resolve_tag:
+    name: Validate release tag
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      TAG: ${{ steps.validate_tag.outputs.TAG }}
     steps:
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: 6
-          skip-signature-verification: true
       - name: Check out repository code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: Get previous stable release tag
-        id: get_last_release
-        run: |
-          TAG=$(gh release list \
-            --json tagName,isPrerelease,isDraft,isLatest \
-            --jq '[.[] | select(.isDraft == false and .isPrerelease == false and .isLatest == true)] | .[0].tagName')
-          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-          echo $TAG
+      - name: Validate requested release tag
+        id: validate_tag
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Checkout tag
+          TAG: ${{ inputs.tag }}
         run: |
-          git checkout ${{ steps.get_last_release.outputs.TAG }}
-      - name: Restore previously deployed docs
-        run: |
-          git clone --depth 1 --branch gh-pages https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }} gh-pages-tmp || true
-          mkdir -p docs
-          cp -r gh-pages-tmp/* docs/ || true
-      - name: DocC
-        run: swift package --allow-writing-to-package-directory generate-documentation --target LoggerKit --output-path ./docs/${{ steps.get_last_release.outputs.TAG }} --transform-for-static-hosting --disable-indexing --hosting-base-path LoggerKit/${{ steps.get_last_release.outputs.TAG }}
-      - name: Update doc's version index.html
-        run: |
-          echo '<meta http-equiv="refresh" content="0; url=documentation/loggerkit">' > "./docs/${{ steps.get_last_release.outputs.TAG }}/index.html"
-      - name: Update redirecting to this version
-        run: |
-          cd ./docs
-          TAG="${{ steps.get_last_release.outputs.TAG }}"
-          printf '%s\n' \
-            '<!doctype html>' \
-            '<meta charset="utf-8">' \
-            "<meta http-equiv=\"refresh\" content=\"0; url=./${TAG}/documentation/loggerkit/\">" \
-            "<link rel=\"canonical\" href=\"./${TAG}/documentation/loggerkit/\">" \
-            '<title>Redirecting…</title>' \
-            '<p>Redirecting to latest docs…</p>' \
-            "<script>location.replace(\"./${TAG}/documentation/loggerkit/\");</script>" \
-            > index.html
-      - name: Publish to gh-pages (preserve previous versions)
-        uses: peaceiris/actions-gh-pages@v4
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable version tag such as v0.1.3"
+            exit 1
+          fi
+          git rev-parse --verify "refs/tags/${TAG}^{commit}"
+          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved TAG=$TAG"
+
+  build:
+    name: Building package documentation for ${{ matrix.flavor }}
+    needs: resolve_tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - flavor: apple
+            os: macos-latest
+            subdir: apple
+          - flavor: linux
+            os: ubuntu-24.04
+            subdir: linux
+    steps:
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
-          publish_branch: gh-pages
-          keep_files: true  
+          swift-version: "6"
+      - name: Check out repository code
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve_tag.outputs.TAG }}
+      - name: DocC
+        env:
+          TAG: ${{ needs.resolve_tag.outputs.TAG }}
+          PLATFORM: ${{ matrix.subdir }}
+        run: |
+          swift package --allow-writing-to-package-directory\
+            generate-documentation \
+            --target LoggerKit \
+            --output-path ./doc-output \
+            --transform-for-static-hosting \
+            --disable-indexing \
+            --hosting-base-path "docs/$PLATFORM/$TAG"
+          touch ./doc-output/.nojekyll
+      - name: Archive documentation
+        run: tar -C ./doc-output -czf docs-${{ matrix.subdir }}.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-${{ matrix.subdir }}
+          path: docs-${{ matrix.subdir }}.tar.gz
+          if-no-files-found: error
+  
+  assemble_and_deploy_vps:
+    name: Deploy documentation to VPS
+    needs: [resolve_tag, build]
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PATH: ${{ secrets.VPS_PATH }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      RELEASE_TAG: ${{ needs.resolve_tag.outputs.TAG }}
+    steps:
+      - name: Check out repository code
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve_tag.outputs.TAG }}
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: docs-linux
+          path: .
+      - name: Download Apple artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: docs-apple
+          path: .
+      - name: Extract files
+        run: |
+          VER="$RELEASE_TAG"
+          mkdir -p "docs/linux/${VER}"
+          tar -xzf docs-linux.tar.gz -C "docs/linux/${VER}"
+          mkdir -p "docs/apple/${VER}"
+          tar -xzf docs-apple.tar.gz -C "docs/apple/${VER}"
+      - name: Create remote documentation directories
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ env.VPS_HOST }}
+          username: ${{ env.VPS_USER }}
+          key: ${{ env.VPS_SSH_KEY }}
+          envs: VPS_PATH,RELEASE_TAG
+          script: |
+            set -eu
+            test -n "$VPS_PATH"
+            test "$VPS_PATH" != /
+            mkdir -p "$VPS_PATH/docs/apple/$RELEASE_TAG" "$VPS_PATH/docs/linux/$RELEASE_TAG"
+      - name: Rsync DocWeb to VPS
+        uses: Burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avz --exclude=.git --exclude=node_modules --exclude=docs --exclude=.env --exclude=.env.* --exclude=meta.json
+          path: DocWeb/
+          remote_path: ${{ env.VPS_PATH }}/
+          remote_host: ${{ env.VPS_HOST }}
+          remote_user: ${{ env.VPS_USER }}
+          remote_key: ${{ env.VPS_SSH_KEY }}
+      - name: Rsync Apple doc version
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avz --delete
+          path: docs/apple/${{ needs.resolve_tag.outputs.TAG }}/
+          remote_path: ${{ env.VPS_PATH }}/docs/apple/${{ needs.resolve_tag.outputs.TAG }}/
+          remote_host: ${{ env.VPS_HOST }}
+          remote_user: ${{ env.VPS_USER }}
+          remote_key: ${{ env.VPS_SSH_KEY }}
+      - name: Rsync Linux doc version
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avz --delete
+          path: docs/linux/${{ needs.resolve_tag.outputs.TAG }}/
+          remote_path: ${{ env.VPS_PATH }}/docs/linux/${{ needs.resolve_tag.outputs.TAG }}/
+          remote_host: ${{ env.VPS_HOST }}
+          remote_user: ${{ env.VPS_USER }}
+          remote_key: ${{ env.VPS_SSH_KEY }}
+      - name: Restart website and publish latest version
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ env.VPS_HOST }}
+          username: ${{ env.VPS_USER }}
+          key: ${{ env.VPS_SSH_KEY }}
+          envs: VPS_PATH,RELEASE_TAG
+          script: |
+            set -eu
+            cd "$VPS_PATH"
+            test -f "docs/apple/$RELEASE_TAG/index.html"
+            test -f "docs/linux/$RELEASE_TAG/index.html"
+            /bin/npm ci --omit=dev
+            sudo -n /bin/systemctl restart loggerkit-app.service
+            curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 2 \
+              --output /dev/null http://127.0.0.1:9601/
+            printf '{"latest_release":"%s"}\n' "$RELEASE_TAG" > meta.json.tmp
+            mv meta.json.tmp meta.json
+            curl --fail --silent --show-error http://127.0.0.1:9601/api/docs/versions.json

@@ -1,27 +1,45 @@
 name: Release
 on:
   push:
-    branches:
-      - 'master'
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example, v0.1.3)
+        required: true
+        type: string
+permissions:
+  contents: write
+  pull-requests: read
+concurrency:
+  group: release-vps
+  cancel-in-progress: false
 jobs:
   release:
     name: Releasing new versions
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.get_previous_tag.outputs.CURRENT_TAG }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Fetch tags to local git
-        run: |
-          git fetch --tags --prune --unshallow || true
-      - name: Extract previous tag
+        with:
+          fetch-depth: 0
+      - name: Validate release tag and find previous tag
         id: get_previous_tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAGS=($(git tag --sort=-v:refname))
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable version tag such as v0.1.3"
+            exit 1
+          fi
+          git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}"
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${RELEASE_TAG}^" 2>/dev/null || true)
           {
-            echo "PREVIOUS_TAG=${TAGS[1]}"
-            echo "CURRENT_TAG=${TAGS[0]}"
+            echo "PREVIOUS_TAG=$PREVIOUS_TAG"
+            echo "CURRENT_TAG=$RELEASE_TAG"
           } >> "$GITHUB_OUTPUT"
       - name: Debug tag outputs
         run: |
@@ -30,11 +48,14 @@ jobs:
       - name: Generate Changelog from PRs (develop branch)
         id: changelog
         run: |
-          PREV_TAG=${{ steps.get_previous_tag.outputs.PREVIOUS_TAG }}
-          CURR_TAG=${{ steps.get_previous_tag.outputs.CURRENT_TAG }}
-
-          PREV_DATE=$(git log -1 --format=%aI $PREV_TAG)
-          CURR_DATE=$(git log -1 --format=%aI $CURR_TAG)
+          CURR_DATE=$(git log -1 --format=%aI "$CURR_TAG")
+          if [ -n "$PREV_TAG" ]; then
+            PREV_DATE=$(git log -1 --format=%aI "$PREV_TAG")
+            MERGED_RANGE="$PREV_DATE..$CURR_DATE"
+          else
+            PREV_DATE="beginning of repository history"
+            MERGED_RANGE="<=$CURR_DATE"
+          fi
 
           echo "🔁 Getting PRs merged to develop from $PREV_DATE to $CURR_DATE"
 
@@ -46,11 +67,12 @@ jobs:
           PR_NUMBERS=$(gh pr list \
             --base develop \
             --state merged \
-            --search "merged:>=$PREV_DATE merged:<=$CURR_DATE" \
+            --search "merged:$MERGED_RANGE" \
             --json number,labels,title \
-            --jq '.[] | select(.labels | length > 0) | [.number, .title, (.labels[].name)] | @tsv')
+            --jq '.[] | [.number, .title, ([.labels[].name] | join(","))] | @tsv')
           
           while IFS=$'\t' read -r PR_NUMBER TITLE LABEL; do
+            [ -n "$PR_NUMBER" ] || continue
             TITLE_CLEANED=$(echo "$TITLE" | sed -E 's/^\[[^]]*\] *//' | sed -E 's/^(.)/\U\1/')
 
             if echo "$LABEL" | grep -qi 'breaking'; then
@@ -92,6 +114,8 @@ jobs:
           cat RELEASE_CHANGELOG.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREV_TAG: ${{ steps.get_previous_tag.outputs.PREVIOUS_TAG }}
+          CURR_TAG: ${{ steps.get_previous_tag.outputs.CURRENT_TAG }}
       - name: Debug tag values
         run: |
           echo "Tag: ${{ steps.get_previous_tag.outputs.CURRENT_TAG }}"
@@ -107,3 +131,6 @@ jobs:
   deploy-docs:
     uses: ./.github/workflows/docc.yml
     needs: release
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit
