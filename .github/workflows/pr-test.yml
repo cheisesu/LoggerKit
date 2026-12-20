@@ -11,14 +11,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
         swift: ["6"]
     steps:
       - name: Setup Swift
         uses: swift-actions/setup-swift@v2
         with:
           swift-version: ${{ matrix.swift }}
-          skip-signature-verification: true
       - name: Swift-version
         run: swift --version
       - name: Check out repository code
