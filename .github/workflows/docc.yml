@@ -46,7 +46,7 @@ jobs:
             os: macos-latest
             subdir: apple
           - flavor: linux
-            os: ubuntu-latest
+            os: ubuntu-24.04
             subdir: linux
     steps:
       - name: Setup Swift
